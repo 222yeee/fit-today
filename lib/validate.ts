@@ -1,33 +1,30 @@
 // AI 응답 검증: 종목·구간·반복·시간 합계·강도 범위. 통과하지 못하면 루틴으로 쓰지 않는다.
-import {
-  CARDIO_TOTAL_MIN,
-  EXERCISE_BY_ID,
-  estimateExerciseSec,
-} from "./catalog.ts";
-import { availableExercises, maxSetsFor } from "./rules.ts";
+import { CARDIO_TOTAL_MIN, estimateExerciseSec } from "./catalog.ts";
+import { MAX_ADDONS, type StrengthContext } from "./strength.ts";
 import type {
-  Baselines,
   CardioBlock,
+  CardioRanges,
   CardioSegment,
   Equipment,
   Range,
   ResolvedPlan,
   Routine,
   SegmentKind,
+  StrengthCandidate,
   StrengthItem,
 } from "./types.ts";
 
 export interface RawExercise {
   exerciseId: string;
   sets: number;
-  reps: number;
+  repsMin: number;
+  repsMax: number;
   weightKg: number | null;
   restSec: number;
-  note: string;
 }
 export interface RawPlan {
-  strength: { summary: string; exercises: RawExercise[] } | null;
-  cardio: { summary: string; blocks: CardioBlock[] };
+  strength: { exercises: RawExercise[] } | null;
+  cardio: { blocks: CardioBlock[] };
 }
 
 const KINDS: SegmentKind[] = ["warmup", "steady", "fast", "recovery", "cooldown"];
@@ -39,86 +36,123 @@ export type ValidationResult =
   | { ok: true; strength: Routine["strength"]; cardio: Routine["cardio"] }
   | { ok: false; errors: string[] };
 
-export function validatePlan(raw: unknown, plan: ResolvedPlan, baselines: Baselines): ValidationResult {
+export function validatePlan(
+  raw: unknown,
+  plan: ResolvedPlan,
+  strengthCtx: StrengthContext | null,
+  cardio: CardioRanges,
+): ValidationResult {
   const errors: string[] = [];
   if (!raw || typeof raw !== "object") return { ok: false, errors: ["응답이 객체가 아님"] };
   const r = raw as Partial<RawPlan>;
 
-  const strength = validateStrength(r.strength ?? null, plan, baselines, errors);
-  const cardio = validateCardio(r.cardio, plan, baselines, errors);
-  if (errors.length || !cardio) return { ok: false, errors };
-  return { ok: true, strength, cardio };
+  const strength = validateStrength(r.strength ?? null, plan, strengthCtx, errors);
+  const cardioOut = validateCardio(r.cardio, plan, cardio, errors);
+  if (errors.length || !cardioOut) return { ok: false, errors };
+  return { ok: true, strength, cardio: cardioOut };
+}
+
+function repsAllowed(c: StrengthCandidate, min: unknown, max: unknown): boolean {
+  if (!isInt(min) || !isInt(max)) return false;
+  if (c.reps.kind === "upTo") return min === max && min >= 1 && min <= c.reps.max;
+  return c.reps.options.some((o) => o.min === min && o.max === max);
+}
+function repsRuleText(c: StrengthCandidate): string {
+  return c.reps.kind === "upTo"
+    ? `repsMin=repsMax, 1~${c.reps.max}`
+    : c.reps.options.map((o) => `(${o.min},${o.max})`).join(" 또는 ");
 }
 
 function validateStrength(
   s: RawPlan["strength"],
   plan: ResolvedPlan,
-  baselines: Baselines,
+  ctx: StrengthContext | null,
   errors: string[],
 ): Routine["strength"] {
   if (!plan.includeStrength) {
     if (s && s.exercises?.length) errors.push("근력을 포함하지 않는 루틴인데 strength 가 있음");
     return null;
   }
+  if (!ctx || ctx.basis !== plan.inputs.strengthBasis) {
+    errors.push("선택한 근력 기준과 후보가 일치하지 않음");
+    return null;
+  }
   if (!s || !Array.isArray(s.exercises) || s.exercises.length === 0) {
     errors.push("strength.exercises 가 비어 있음");
     return null;
   }
-  const allowed = new Set(availableExercises(plan.inputs, baselines).map((e) => e.id));
+  const byId = new Map(ctx.candidates.map((c) => [c.id, c]));
   const seen = new Set<string>();
   const items: StrengthItem[] = [];
   s.exercises.forEach((ex, i) => {
     const at = `strength.exercises[${i}]`;
-    if (!allowed.has(ex.exerciseId)) {
-      errors.push(`${at}: 허용되지 않은 종목 ${ex.exerciseId}`);
+    const c = byId.get(ex.exerciseId);
+    if (!c) {
+      errors.push(`${at}: 선택한 기준의 후보가 아닌 종목 ${ex.exerciseId}`);
       return;
     }
-    if (seen.has(ex.exerciseId)) errors.push(`${at}: 중복 종목 ${ex.exerciseId}`);
-    seen.add(ex.exerciseId);
-    const b = baselines.exercises[ex.exerciseId];
-    const maxSets = maxSetsFor(b.sets, plan.volumeFactor);
-    if (!isInt(ex.sets) || ex.sets < 1 || ex.sets > maxSets)
-      errors.push(`${at}: sets=${ex.sets} 은 1~${maxSets} 이어야 함`);
-    if (!isInt(ex.reps) || ex.reps < 1 || ex.reps > b.reps)
-      errors.push(`${at}: reps=${ex.reps} 은 1~${b.reps}(평소) 이어야 함`);
+    if (seen.has(c.id)) errors.push(`${at}: 중복 종목 ${c.id}`);
+    seen.add(c.id);
+    if (!isInt(ex.sets) || ex.sets < 1 || ex.sets > c.maxSets)
+      errors.push(`${at}: sets=${ex.sets} 은 1~${c.maxSets} 이어야 함`);
+    if (!repsAllowed(c, ex.repsMin, ex.repsMax))
+      errors.push(`${at}: reps=(${ex.repsMin},${ex.repsMax}) 허용값 ${repsRuleText(c)}`);
     if (!isInt(ex.restSec) || ex.restSec < 30 || ex.restSec > 180)
       errors.push(`${at}: restSec=${ex.restSec} 은 30~180 이어야 함`);
 
-    let weightMode: StrengthItem["weightMode"];
-    if (b.bodyweight) {
-      weightMode = "bodyweight";
-      if (ex.weightKg !== null) errors.push(`${at}: 맨몸 운동은 weightKg=null 이어야 함`);
-    } else if (b.weightKg === null) {
-      weightMode = "unknown";
-      if (ex.weightKg !== null) errors.push(`${at}: 평소 중량을 모르는 종목은 weightKg=null 이어야 함 (임의 값 금지)`);
-    } else {
-      weightMode = "kg";
-      if (!isNum(ex.weightKg) || ex.weightKg <= 0 || ex.weightKg > b.weightKg)
-        errors.push(`${at}: weightKg=${ex.weightKg} 은 0 초과 ${b.weightKg}kg(평소) 이하이어야 함`);
+    if (c.weight.mode === "kg") {
+      if (!isNum(ex.weightKg) || ex.weightKg <= 0 || ex.weightKg > c.weight.maxKg)
+        errors.push(`${at}: weightKg=${ex.weightKg} 은 0 초과 ${c.weight.maxKg}kg(등록) 이하`);
+    } else if (ex.weightKg !== null) {
+      errors.push(
+        c.weight.mode === "bodyweight"
+          ? `${at}: 맨몸 운동은 weightKg=null`
+          : `${at}: 기준 중량이 확정되지 않은 종목은 weightKg=null (임의 값 금지)`,
+      );
     }
+    const repsMax = isInt(ex.repsMax) ? ex.repsMax : 0;
     items.push({
-      exerciseId: ex.exerciseId,
-      name: EXERCISE_BY_ID[ex.exerciseId].name,
+      exerciseId: c.id,
+      name: c.name,
+      role: c.role,
+      equipment: c.equipment,
       sets: ex.sets,
-      reps: ex.reps,
-      weightKg: weightMode === "kg" ? ex.weightKg : null,
-      weightMode,
+      repsMin: ex.repsMin,
+      repsMax: ex.repsMax,
+      weightKg: c.weight.mode === "kg" ? ex.weightKg : null,
+      weightMode: c.weight.mode,
+      perHand: c.weight.mode === "kg" ? c.weight.perHand : null,
       restSec: ex.restSec,
-      estSec: estimateExerciseSec(ex.sets, ex.reps, ex.restSec),
-      note: typeof ex.note === "string" ? ex.note.slice(0, 120) : "",
+      estSec: estimateExerciseSec(ex.sets, repsMax, ex.restSec),
     });
   });
+
+  if (!items.some((it) => it.role === "main")) errors.push("선택한 부위의 주 운동이 하나 이상 있어야 함");
+  const addons = items.filter((it) => it.role === "addon").length;
+  if (ctx.addonGroups) {
+    if (addons < 1 || addons > MAX_ADDONS) errors.push(`어깨 보조 종목은 1~${MAX_ADDONS}개`);
+  } else if (addons > 0) {
+    errors.push("어깨 보조를 선택하지 않았는데 보조 종목이 있음");
+  }
+  // 팔: 같은 그룹(삼두/이두)에서 머신·케이블 등을 쓰려면 그 그룹의 덤벨 종목을 먼저 포함
+  for (const g of ["triceps", "biceps"] as const) {
+    const inGroup = items.filter((it) => byId.get(it.exerciseId)?.group === g);
+    const dbAvailable = ctx.candidates.some((c) => c.group === g && c.equipment === "dumbbell");
+    if (inGroup.length && dbAvailable && !inGroup.some((it) => it.equipment === "dumbbell"))
+      errors.push(`팔(${g === "triceps" ? "삼두" : "이두"})은 덤벨 종목을 우선 포함해야 함`);
+  }
+
   const totalSec = items.reduce((a, it) => a + it.estSec, 0);
   if (totalSec > plan.strengthBudgetMin * 60) {
     errors.push(
-      `근력 예상 시간 ${Math.ceil(totalSec / 60)}분이 상한 ${plan.strengthBudgetMin}분을 넘음 (세트×(반복×4초+휴식)+종목당 30초)`,
+      `근력 예상 시간 ${Math.ceil(totalSec / 60)}분이 상한 ${plan.strengthBudgetMin}분을 넘음 (세트×(최대 반복×4초+휴식)+종목당 30초)`,
     );
   }
   return {
+    basis: ctx.basis,
     items,
     totalSec,
     budgetMin: plan.strengthBudgetMin,
-    summary: typeof s.summary === "string" ? s.summary.slice(0, 200) : "",
   };
 }
 
@@ -131,7 +165,7 @@ function position(v: number, range: Range): number {
 function validateCardio(
   c: RawPlan["cardio"] | undefined,
   plan: ResolvedPlan,
-  baselines: Baselines,
+  ranges: CardioRanges,
   errors: string[],
 ): Routine["cardio"] | null {
   if (!c || !Array.isArray(c.blocks) || c.blocks.length < 2) {
@@ -143,7 +177,7 @@ function validateCardio(
   const used = new Set<Equipment>();
   let total = 0;
   const pos: { seg: CardioSegment; p: number; blockIdx: number }[] = [];
-  const rangeOf = (eq: Equipment) => (eq === "treadmill" ? baselines.treadmill : baselines.stairs);
+  const rangeOf = (eq: Equipment) => (eq === "treadmill" ? ranges.treadmill : ranges.stairs);
 
   c.blocks.forEach((blk, bi) => {
     const at = `cardio.blocks[${bi}]`;
@@ -235,7 +269,6 @@ function validateCardio(
       segments: b.segments.map((s) => ({ ...s })),
     })),
     totalMin: total,
-    summary: typeof c.summary === "string" ? c.summary.slice(0, 200) : "",
   };
 }
 

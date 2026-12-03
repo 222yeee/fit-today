@@ -2,8 +2,8 @@ import "server-only";
 import Anthropic from "@anthropic-ai/sdk";
 import { mockPlan } from "./mock.ts";
 import { SYSTEM_PROMPT, buildUserPrompt, outputSchema } from "./prompt.ts";
-import { availableExercises } from "./rules.ts";
-import type { Baselines, ResolvedPlan } from "./types.ts";
+import type { StrengthContext } from "./strength.ts";
+import type { CardioRanges, ResolvedPlan } from "./types.ts";
 import { validatePlan, type ValidationResult } from "./validate.ts";
 
 export class RoutineGenerationError extends Error {}
@@ -13,10 +13,11 @@ const MAX_ATTEMPTS = 2;
 /** AI 호출 → 검증 → (실패 시 오류를 알려 1회 재시도). 검증을 통과한 결과만 반환. */
 export async function generateValidated(
   plan: ResolvedPlan,
-  baselines: Baselines,
+  strength: StrengthContext | null,
+  cardio: CardioRanges,
 ): Promise<{ result: Extract<ValidationResult, { ok: true }>; source: "ai" | "mock" }> {
   if (process.env.FIT_TODAY_MOCK_AI === "1") {
-    const v = validatePlan(mockPlan(plan, baselines), plan, baselines);
+    const v = validatePlan(mockPlan(plan, strength, cardio), plan, strength, cardio);
     if (!v.ok) throw new RoutineGenerationError(`시연용 생성기 검증 실패: ${v.errors.join("; ")}`);
     return { result: v, source: "mock" };
   }
@@ -25,8 +26,8 @@ export async function generateValidated(
   }
 
   const client = new Anthropic({ timeout: 90_000, maxRetries: 1 });
-  const schema = outputSchema(plan, availableExercises(plan.inputs, baselines).map((e) => e.id));
-  const basePrompt = buildUserPrompt(plan, baselines);
+  const schema = outputSchema(plan, strength?.candidates.map((c) => c.id) ?? []);
+  const basePrompt = buildUserPrompt(plan, strength, cardio);
   let feedback = "";
   let lastErrors: string[] = [];
 
@@ -40,7 +41,7 @@ export async function generateValidated(
       feedback = `\n\n이전 응답이 올바른 JSON 이 아니었습니다. 스키마에 맞춰 다시 작성하세요.`;
       continue;
     }
-    const v = validatePlan(parsed, plan, baselines);
+    const v = validatePlan(parsed, plan, strength, cardio);
     if (v.ok) return { result: v, source: "ai" };
     lastErrors = v.errors;
     console.warn(`[routine] attempt ${attempt} failed validation:`, v.errors);

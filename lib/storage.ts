@@ -1,7 +1,11 @@
 // 브라우저 localStorage 저장. 루틴·체크는 현지 날짜별, 평소 기준은 날짜와 무관하게 재사용.
-import type { Baselines, Choice, Inputs, Routine } from "./types.ts";
+import { DEFAULT_PERSONAL_SETTING, PERSONAL_EXERCISES, seedPersonalStore } from "./personal.ts";
+import type { Baselines, Choice, Inputs, PersonalStore, Routine, StrengthItem } from "./types.ts";
 
+/** 직접 입력한 기준 + 유산소 기구 범위 */
 const BASELINES_KEY = "fitToday.baselines.v1";
+/** 내 운동 기준 (직접 입력한 기준과 따로 저장) */
+const PERSONAL_KEY = "fitToday.personal.v1";
 const LAST_INPUTS_KEY = "fitToday.lastInputs.v1";
 const DAY_PREFIX = "fitToday.day.v1.";
 
@@ -28,6 +32,8 @@ export const DEFAULT_INPUTS: Inputs = {
   bodyPart: "back",
   strengthMinutes: 30,
   cardioSetup: "combo",
+  strengthBasis: "personal",
+  shoulderAddon: false,
 };
 
 export const EMPTY_BASELINES: Baselines = { exercises: {}, treadmill: null, stairs: null };
@@ -54,13 +60,59 @@ export function loadBaselines(): Baselines {
 }
 export const saveBaselines = (b: Baselines) => write(BASELINES_KEY, b);
 
+export function loadPersonal(): PersonalStore {
+  const seed = seedPersonalStore();
+  const stored = read<PersonalStore>(PERSONAL_KEY);
+  if (!stored) return seed;
+  const exercises = { ...seed.exercises };
+  for (const e of PERSONAL_EXERCISES) {
+    const v = stored.exercises?.[e.id];
+    // 예전 버전 필드(nameConfirmed 등)는 버리고 현재 필드만 사용
+    if (v) {
+      exercises[e.id] = {
+        sets: v.sets ?? DEFAULT_PERSONAL_SETTING.sets,
+        lightWeight: v.lightWeight ?? false,
+        weightKg: v.weightKg ?? null,
+        perHand: v.perHand ?? null,
+      };
+    }
+  }
+  return { exercises, upperRefKg: stored.upperRefKg ?? seed.upperRefKg };
+}
+export const savePersonal = (p: PersonalStore) => write(PERSONAL_KEY, p);
+
+/** 이전 버전에 저장된 루틴(reps 단일 값, basis 없음)을 현재 형식으로 */
+function migrateRoutine(r: Routine | null): Routine | null {
+  if (!r?.strength) return r;
+  const items = r.strength.items.map((it) => {
+    const old = it as StrengthItem & { reps?: number };
+    return {
+      ...it,
+      role: it.role ?? "main",
+      equipment: it.equipment ?? null,
+      perHand: it.perHand ?? null,
+      repsMin: it.repsMin ?? old.reps ?? 0,
+      repsMax: it.repsMax ?? old.reps ?? 0,
+    };
+  });
+  return { ...r, strength: { ...r.strength, basis: r.strength.basis ?? "custom", items } };
+}
+
 export function loadDay(date: string): DayRecord {
   const rec = read<DayRecord>(DAY_PREFIX + date);
-  if (rec) return rec;
+  if (rec) return { ...rec, inputs: { ...DEFAULT_INPUTS, ...rec.inputs }, routine: migrateRoutine(rec.routine) };
   const last = read<Inputs>(LAST_INPUTS_KEY);
   // 새 날짜에는 몸 상태를 기본값으로, 운동 구성은 지난번 선택을 재사용
   const inputs: Inputs = last
-    ? { ...DEFAULT_INPUTS, mode: last.mode, bodyPart: last.bodyPart, strengthMinutes: last.strengthMinutes, cardioSetup: last.cardioSetup }
+    ? {
+        ...DEFAULT_INPUTS,
+        mode: last.mode,
+        bodyPart: last.bodyPart,
+        strengthMinutes: last.strengthMinutes,
+        cardioSetup: last.cardioSetup,
+        strengthBasis: last.strengthBasis ?? DEFAULT_INPUTS.strengthBasis,
+        shoulderAddon: last.shoulderAddon ?? false,
+      }
     : DEFAULT_INPUTS;
   return { inputs, choice: null, routine: null, checks: {}, finished: null };
 }

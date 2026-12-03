@@ -1,8 +1,9 @@
 // 몸 상태 → 강도 결정 규칙. 화면(미리보기)과 서버(강제)가 같은 함수를 사용한다.
-import { EXERCISES, INTENSITY_LABEL } from "./catalog.ts";
+import { INTENSITY_LABEL } from "./catalog.ts";
+import type { StrengthContext } from "./strength.ts";
 import type {
-  Baselines,
   BodyStatus,
+  CardioRanges,
   Choice,
   Inputs,
   Intensity,
@@ -63,6 +64,9 @@ export function resolvePlan(inputs: Inputs, choice: Choice | null): ResolvedPlan
     : 0;
 
   const notes: string[] = [];
+  if (includeStrength) {
+    notes.push(inputs.strengthBasis === "personal" ? "근력은 '내 운동 기준'으로 만들어요" : "근력은 '직접 입력한 기준'으로 만들어요");
+  }
   if (inputs.mood !== "normal") {
     notes.push("기분은 강도를 올리거나 낮추는 데 쓰지 않았어요");
   }
@@ -95,30 +99,33 @@ export function maxSetsFor(baselineSets: number, volumeFactor: number): number {
   return Math.max(1, Math.round(baselineSets * volumeFactor));
 }
 
-/** 선택 부위에서 평소 세트·반복이 등록된 운동 */
-export function availableExercises(inputs: Inputs, baselines: Baselines) {
-  return EXERCISES.filter((e) => {
-    if (e.part !== inputs.bodyPart) return false;
-    const b = baselines.exercises[e.id];
-    return !!b && b.sets > 0 && b.reps > 0;
-  });
-}
-
 /** 생성 전에 사용자에게 입력을 요청해야 하는 항목 */
-export function missingRequirements(plan: ResolvedPlan, baselines: Baselines): string[] {
+export function missingRequirements(
+  plan: ResolvedPlan,
+  cardio: CardioRanges,
+  strength: StrengthContext | null,
+): string[] {
   const missing: string[] = [];
   if (plan.needsChoice && !plan.choice) {
     missing.push("몸 상태가 좋지 않아요. '저강도 유산소 60분만' 또는 '근력 유지' 중 하나를 골라 주세요");
   }
   const setup = plan.cardioSetup;
-  if ((setup === "treadmill" || setup === "combo") && !validRange(baselines.treadmill)) {
+  if ((setup === "treadmill" || setup === "combo") && !validRange(cardio.treadmill)) {
     missing.push("러닝머신 익숙한 속도 범위(km/h)를 입력해 주세요");
   }
-  if ((setup === "stairs" || setup === "combo") && !validRange(baselines.stairs)) {
+  if ((setup === "stairs" || setup === "combo") && !validRange(cardio.stairs)) {
     missing.push("천국의 계단 익숙한 레벨 범위를 입력해 주세요");
   }
-  if (plan.includeStrength && availableExercises(plan.inputs, baselines).length === 0) {
-    missing.push("선택한 부위 운동의 평소 세트·반복을 하나 이상 입력해 주세요");
+  if (plan.includeStrength) {
+    if (!strength || strength.basis !== plan.inputs.strengthBasis) {
+      missing.push("선택한 근력 기준 데이터가 없어요");
+    } else if (!strength.candidates.some((c) => c.role === "main")) {
+      missing.push(
+        strength.basis === "custom"
+          ? "선택한 부위 운동의 평소 세트·반복을 하나 이상 입력해 주세요"
+          : "선택한 부위에 추천할 수 있는 운동이 없어요",
+      );
+    }
   }
   return missing;
 }

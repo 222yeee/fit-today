@@ -7,6 +7,8 @@
   --accent: #2f6b4f;
   --accent-ink: #ffffff;
   --accent-soft: #e4efe8;
+  --btn-bg: #1d4a35;
+  --btn-ink: #ffffff;
   --warn: #a65a12;
   --warn-soft: #fbf0e2;
   --danger: #b3261e;
@@ -23,6 +25,8 @@
     --accent: #7cc19c;
     --accent-ink: #10231a;
     --accent-soft: #23362b;
+    --btn-bg: #2e7d57;
+    --btn-ink: #ffffff;
     --warn: #f0b36f;
     --warn-soft: #3a2c1b;
     --danger: #ff8a80;
@@ -107,7 +111,7 @@ input[type="number"]:disabled { opacity: .5; }
 
 .actions { display: flex; flex-direction: column; gap: 8px; }
 button.primary {
-  background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 12px; padding: 14px; font-weight: 700; font-size: 1rem; min-height: 50px; cursor: pointer; width: 100%;
+  background: var(--btn-bg); color: var(--btn-ink); border: 0; border-radius: 12px; padding: 14px; font-weight: 700; font-size: 1rem; min-height: 50px; cursor: pointer; width: 100%;
 }
 button.primary:disabled { opacity: .4; cursor: not-allowed; }
 button:not(.primary):not(.seg button) { cursor: pointer; }
@@ -141,3 +145,26 @@ button:not(.primary):not(.seg button) { cursor: pointer; }
 .weightprompt input { width: 90px; flex: none; }
 .weightprompt button { border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 8px 12px; min-height: 40px; }
 .weightprompt button:disabled { opacity: .4; }
+
+/* 근력 기준 선택 · 내 운동 기준 */
+.toggle { display: flex; gap: 10px; align-items: center; margin: -2px 0 10px; padding: 10px 12px; background: var(--bg); border-radius: 10px; cursor: pointer; font-size: 0.92rem; }
+.toggle input { width: 20px; height: 20px; flex: none; accent-color: var(--accent); }
+.pxrow { display: flex; flex-direction: column; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.pxrow:last-child { border-bottom: 0; }
+.pxrow.excluded .exname { color: var(--muted); }
+.pxhead { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; justify-content: space-between; }
+.tags { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.tag { font-size: 0.72rem; padding: 1px 7px; border-radius: 99px; background: var(--bg); color: var(--muted); white-space: nowrap; font-weight: 500; }
+.tag.addon { background: var(--accent-soft); color: var(--accent); }
+.tag.basis { background: var(--accent-soft); color: var(--accent); font-size: 0.75rem; vertical-align: middle; }
+.tag.inline { margin-left: 6px; vertical-align: middle; }
+.pxfields { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; align-items: end; }
+.pxfields label, .pxrow > label.bw { display: flex; flex-direction: column; font-size: 0.75rem; color: var(--muted); gap: 2px; }
+.pxfields label.bw, .pxrow > label.bw { flex-direction: row; align-items: center; gap: 4px; font-size: 0.85rem; color: var(--ink); min-height: 40px; }
+.perhand { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.perhand button, .weightprompt button { border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 6px 12px; min-height: 38px; }
+.perhand button.on, .weightprompt button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; background: var(--card); }
+.wstate { margin: 0; font-size: 0.82rem; }
+.wstate.need { color: var(--danger); }
+.regenerating { text-align: center; color: var(--muted); padding: 28px 14px; }
+.regenerating p { margin: 0; }
